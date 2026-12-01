@@ -1,0 +1,25 @@
+# For running on your machine against your own BigQuery credentials
+# (gcloud auth application-default login). Accepts requests without App Check.
+attestation:
+  allowUnattested: true
+
+cors:
+  origins:
+    - "http://localhost:5173"
+
+sources:
+  tokyo_pois:
+    provider: bigquery
+    table: "${GOOGLE_CLOUD_PROJECT}.mapconductor_demo.tokyo_pois"
+    location: US
+    id: osm_id
+    geometry: geometry
+    columns:
+      name: string
+      amenity: string
+      cuisine: string
+      opening_hours: string
+    maxLimit: 500
+    defaultLimit: 200
+    maxRows: 5000
+    maxBytesBilled: 100000000

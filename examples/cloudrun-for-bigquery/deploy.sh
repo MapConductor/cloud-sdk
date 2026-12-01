@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Deploys the proxy to Cloud Run in your own project. Run from the repository
+# root after setup.sql has created the demo table.
+#
+#   GOOGLE_CLOUD_PROJECT=my-project \
+#   FIREBASE_PROJECT_NUMBER=123456789 \
+#   FIREBASE_WEB_APP_ID=1:123456789:web:abc \
+#   ALLOWED_ORIGIN=https://example.com \
+#   examples/cloudrun-for-bigquery/deploy.sh
+set -euo pipefail
+
+: "${GOOGLE_CLOUD_PROJECT:?set GOOGLE_CLOUD_PROJECT}"
+: "${FIREBASE_PROJECT_NUMBER:?set FIREBASE_PROJECT_NUMBER}"
+: "${FIREBASE_WEB_APP_ID:?set FIREBASE_WEB_APP_ID}"
+: "${ALLOWED_ORIGIN:?set ALLOWED_ORIGIN}"
+REGION="${REGION:-asia-northeast1}"
+SERVICE="${SERVICE:-mapconductor-query}"
+MAX_INSTANCES="${MAX_INSTANCES:-3}"
+DATASET="${DATASET:-mapconductor_demo}"
+
+project=(--project "$GOOGLE_CLOUD_PROJECT")
+sa="${SERVICE}@${GOOGLE_CLOUD_PROJECT}.iam.gserviceaccount.com"
+image="${REGION}-docker.pkg.dev/${GOOGLE_CLOUD_PROJECT}/mapconductor/${SERVICE}:$(date +%Y%m%d%H%M%S)"
+
+gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com \
+  bigquery.googleapis.com secretmanager.googleapis.com "${project[@]}"
+
+# A service account that can run queries and read the demo dataset, nothing else.
+gcloud iam service-accounts describe "$sa" "${project[@]}" >/dev/null 2>&1 ||
+  gcloud iam service-accounts create "$SERVICE" --display-name "MapConductor query proxy" "${project[@]}"
+gcloud projects add-iam-policy-binding "$GOOGLE_CLOUD_PROJECT" \
+  --member "serviceAccount:$sa" --role roles/bigquery.jobUser --condition None >/dev/null
+bq add-iam-policy-binding --member "serviceAccount:$sa" --role roles/bigquery.dataViewer \
+  "${GOOGLE_CLOUD_PROJECT}:${DATASET}" >/dev/null
+
+# The key that signs paging cursors, shared by every instance.
+if ! gcloud secrets describe mc-cursor-secret "${project[@]}" >/dev/null 2>&1; then
+  openssl rand -base64 32 | gcloud secrets create mc-cursor-secret --data-file - "${project[@]}"
+fi
+gcloud secrets add-iam-policy-binding mc-cursor-secret \
+  --member "serviceAccount:$sa" --role roles/secretmanager.secretAccessor "${project[@]}" >/dev/null
+
+gcloud artifacts repositories describe mapconductor --location "$REGION" "${project[@]}" >/dev/null 2>&1 ||
+  gcloud artifacts repositories create mapconductor --repository-format docker --location "$REGION" "${project[@]}"
+gcloud builds submit --config examples/cloudrun-for-bigquery/cloudbuild.yaml \
+  --substitutions "_IMAGE=${image}" "${project[@]}" .
+
+# Callers are checked by App Check inside the proxy, so Cloud Run itself is public.
+gcloud run deploy "$SERVICE" --image "$image" --region "$REGION" "${project[@]}" \
+  --service-account "$sa" \
+  --allow-unauthenticated \
+  --max-instances "$MAX_INSTANCES" \
+  --set-env-vars "GOOGLE_CLOUD_PROJECT=${GOOGLE_CLOUD_PROJECT},FIREBASE_PROJECT_NUMBER=${FIREBASE_PROJECT_NUMBER},FIREBASE_WEB_APP_ID=${FIREBASE_WEB_APP_ID},ALLOWED_ORIGIN=${ALLOWED_ORIGIN}" \
+  --set-secrets "MC_CURSOR_SECRET=mc-cursor-secret:latest"

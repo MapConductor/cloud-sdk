@@ -1,0 +1,10 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "dist",
+    "lib": ["es2024", "dom"]
+  },
+  "include": ["src"],
+  "references": [{ "path": "../protocol" }, { "path": "../server-core" }]
+}

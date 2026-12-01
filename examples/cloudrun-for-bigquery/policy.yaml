@@ -1,0 +1,36 @@
+# Policy for the Cloud Run + BigQuery example. ${NAME} is read from the
+# environment when the proxy starts.
+attestation:
+  appCheck:
+    projectNumber: "${FIREBASE_PROJECT_NUMBER}"
+    appIds:
+      - "${FIREBASE_WEB_APP_ID}"
+  # Only for running locally without App Check. Never deploy with this set.
+  allowUnattested: false
+
+cors:
+  origins:
+    - "${ALLOWED_ORIGIN}"
+
+limits:
+  # Per app and caller address, per instance; deploy.sh caps the instances.
+  requestsPerMinute: 60
+
+sources:
+  # Points of interest around Tokyo, extracted from OpenStreetMap by setup.sql.
+  tokyo_pois:
+    provider: bigquery
+    table: "${GOOGLE_CLOUD_PROJECT}.mapconductor_demo.tokyo_pois"
+    location: US
+    id: osm_id
+    geometry: geometry
+    columns:
+      name: string
+      amenity: string
+      cuisine: string
+      opening_hours: string
+    maxLimit: 500
+    defaultLimit: 200
+    maxRows: 5000
+    # 100 MB: the table is small and clustered on geometry.
+    maxBytesBilled: 100000000
