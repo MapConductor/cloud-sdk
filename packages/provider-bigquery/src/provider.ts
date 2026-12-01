@@ -1,11 +1,33 @@
 import { randomUUID } from 'node:crypto';
-import { ProtocolError, type Feature, type GeoJsonGeometry, type SourceShape } from '@mapconductor/cloud-protocol';
+import {
+  CELL_KEY,
+  geohashPolygon,
+  METRIC_OPS,
+  ProtocolError,
+  type Feature,
+  type GeoJsonGeometry,
+  type SourceShape,
+  type ValidatedQuery,
+} from '@mapconductor/cloud-protocol';
 import { PolicyError, type Provider, type SourceResult } from '@mapconductor/cloud-server-core';
-import { compile, GEOMETRY_ALIAS, ID_ALIAS, isColumnName, isTableName, type TableConfig } from './sql.ts';
+import {
+  CELL_ALIAS,
+  compile,
+  compileAggregate,
+  GEOMETRY_ALIAS,
+  ID_ALIAS,
+  isColumnName,
+  isTableName,
+  rollupAnswers,
+  type QueryParameter,
+  type Rollup,
+  type TableConfig,
+} from './sql.ts';
 import { convert, type Cell, type Field } from './values.ts';
 
 const API = 'https://bigquery.googleapis.com/bigquery/v2';
 const POLL_MS = 10_000;
+const TABLE_SIZE_TTL_MS = 60 * 60 * 1000;
 
 export interface TransportRequest {
   method: 'GET' | 'POST';
@@ -49,10 +71,13 @@ interface Page {
   offset: number;
 }
 
-interface SourceConfig extends TableConfig {
+export interface SourceConfig extends TableConfig {
   maxBytesBilled: number;
   billingProject?: string;
   location?: string;
+  maxGroups: number;
+  geohash: [number, number];
+  rollups: Rollup[];
 }
 
 export interface BigQueryProviderOptions {
@@ -69,52 +94,83 @@ export function bigqueryProvider(options: BigQueryProviderOptions = {}): Provide
     : adcDefaults().then(d => ({ transport: options.transport ?? d.transport, projectId: options.projectId ?? d.projectId })));
 
   return {
-    createSource(id, shape, raw) {
-      const config = readConfig(id, shape, raw);
+    createSource(id, baseShape, raw) {
+      const config = readSourceConfig(id, baseShape, raw);
+      const shape: SourceShape = {
+        ...baseShape,
+        aggregate: { maxGroups: config.maxGroups, geohash: config.geohash, metrics: METRIC_OPS },
+      };
+      const label = id.toLowerCase().replace(/[^a-z0-9_-]/g, '_');
+      const sizes = tableSizes(config.rollups.map(r => r.table));
+
+      const start = async (sql: string, params: QueryParameter[], maxResults: number, signal: AbortSignal) => {
+        const { transport, projectId } = await resolve();
+        const project = config.billingProject ?? (await projectId());
+        const results = await call(transport, {
+          method: 'POST',
+          url: `${API}/projects/${encodeURIComponent(project)}/queries`,
+          body: {
+            query: sql,
+            useLegacySql: false,
+            parameterMode: 'NAMED',
+            queryParameters: params,
+            maxResults,
+            timeoutMs: POLL_MS,
+            maximumBytesBilled: String(config.maxBytesBilled),
+            formatOptions: { useInt64Timestamp: true },
+            requestId: randomUUID(),
+            labels: { mapconductor_source: label },
+            ...(config.location && { location: config.location }),
+          },
+          signal,
+        });
+        return complete(transport, results, maxResults, signal);
+      };
+
+      const aggregate = async (query: ValidatedQuery, signal: AbortSignal): Promise<SourceResult> => {
+        const { transport } = await resolve();
+        // The smallest rollup that holds everything the query reads, else the raw table.
+        const candidates = config.rollups.filter(r => rollupAnswers(r, query));
+        let rollup: Rollup | undefined;
+        if (candidates.length > 0) {
+          const bytes = await sizes(transport, signal);
+          rollup = candidates.reduce((best, r) => (size(r, bytes) < size(best, bytes) ? r : best));
+        }
+        const plan = compileAggregate(query, config, rollup);
+        const limit = query.aggregate?.limit ?? 0;
+        const results = await start(plan.sql, plan.params, limit + 1, signal);
+        const fields = results.schema?.fields ?? [];
+        const rows = results.rows ?? [];
+        const grouped = (query.aggregate?.columns.length ?? 0) > 0;
+        return {
+          features: rows.slice(0, limit).map(row => toGroup(row, fields, grouped)),
+          truncated: rows.length > limit || results.pageToken !== undefined,
+          stats: stats(results),
+          aggregate: { approximate: plan.approximate, spatial: plan.spatial },
+        };
+      };
+
       return {
         shape,
-        capabilities: { bbox: true, near: false, where: 'server', maxLimit: shape.maxLimit },
+        capabilities: {
+          bbox: true,
+          near: false,
+          where: 'server',
+          maxLimit: shape.maxLimit,
+          aggregate: { grids: { geohash: config.geohash }, metrics: [...METRIC_OPS], maxGroups: config.maxGroups },
+        },
         async query(query, page, signal): Promise<SourceResult> {
-          const { transport, projectId } = await resolve();
+          if (query.aggregate) return aggregate(query, signal);
+          const { transport } = await resolve();
           let results: QueryResults;
           let offset = 0;
           if (page === undefined) {
             const { sql, params } = compile(query, config);
-            const project = config.billingProject ?? (await projectId());
-            results = await call(transport, {
-              method: 'POST',
-              url: `${API}/projects/${encodeURIComponent(project)}/queries`,
-              body: {
-                query: sql,
-                useLegacySql: false,
-                parameterMode: 'NAMED',
-                queryParameters: params,
-                maxResults: query.limit,
-                timeoutMs: POLL_MS,
-                maximumBytesBilled: String(config.maxBytesBilled),
-                formatOptions: { useInt64Timestamp: true },
-                requestId: randomUUID(),
-                labels: { mapconductor_source: id.toLowerCase().replace(/[^a-z0-9_-]/g, '_') },
-                ...(config.location && { location: config.location }),
-              },
-              signal,
-            });
+            results = await start(sql, params, query.limit, signal);
           } else {
             const p = page as Page;
             offset = p.offset;
-            results = await getResults(transport, p, query.limit, p.token, signal);
-          }
-
-          while (!results.jobComplete) {
-            const ref = results.jobReference;
-            if (!ref) throw new Error('BigQuery returned an incomplete job without a reference');
-            results = await getResults(
-              transport,
-              { project: ref.projectId, job: ref.jobId, ...(ref.location && { location: ref.location }), token: '', offset },
-              query.limit,
-              undefined,
-              signal,
-            );
+            results = await complete(transport, await getResults(transport, p, query.limit, p.token, signal), query.limit, signal);
           }
 
           const fields = results.schema?.fields ?? [];
@@ -138,18 +194,64 @@ export function bigqueryProvider(options: BigQueryProviderOptions = {}): Provide
                 offset: offset + features.length,
               } satisfies Page,
             }),
-            ...(page === undefined && {
-              stats: {
-                ...(results.totalBytesProcessed !== undefined && { bytesProcessed: Number(results.totalBytesProcessed) }),
-                ...(results.totalBytesBilled !== undefined && { bytesBilled: Number(results.totalBytesBilled) }),
-              },
-            }),
+            ...(page === undefined && { stats: stats(results) }),
           };
         },
       };
     },
   };
 }
+
+async function complete(transport: Transport, first: QueryResults, maxResults: number, signal: AbortSignal): Promise<QueryResults> {
+  let results = first;
+  while (!results.jobComplete) {
+    const ref = results.jobReference;
+    if (!ref) throw new Error('BigQuery returned an incomplete job without a reference');
+    results = await getResults(
+      transport,
+      { project: ref.projectId, job: ref.jobId, ...(ref.location && { location: ref.location }), token: '', offset: 0 },
+      maxResults,
+      undefined,
+      signal,
+    );
+  }
+  // Statistics come with the first response only.
+  return { ...results, totalBytesProcessed: first.totalBytesProcessed ?? results.totalBytesProcessed, totalBytesBilled: first.totalBytesBilled ?? results.totalBytesBilled };
+}
+
+function stats(results: QueryResults): SourceResult['stats'] {
+  return {
+    ...(results.totalBytesProcessed !== undefined && { bytesProcessed: Number(results.totalBytesProcessed) }),
+    ...(results.totalBytesBilled !== undefined && { bytesBilled: Number(results.totalBytesBilled) }),
+  };
+}
+
+/** Rollup sizes in bytes, read from table metadata (free) and refreshed hourly. */
+function tableSizes(tables: string[]) {
+  let cached: { at: number; bytes: Map<string, number> } | undefined;
+  return async (transport: Transport, signal: AbortSignal): Promise<Map<string, number>> => {
+    if (cached && Date.now() - cached.at < TABLE_SIZE_TTL_MS) return cached.bytes;
+    const bytes = new Map<string, number>();
+    await Promise.all(tables.map(async name => {
+      const [project, dataset, table] = name.split('.') as [string, string, string];
+      try {
+        const meta = await transport({
+          method: 'GET',
+          url: `${API}/projects/${encodeURIComponent(project)}/datasets/${encodeURIComponent(dataset)}/tables/${encodeURIComponent(table)}?fields=numBytes`,
+          signal,
+        }) as { numBytes?: string };
+        if (meta.numBytes !== undefined) bytes.set(name, Number(meta.numBytes));
+      } catch (e) {
+        console.error(JSON.stringify({ level: 'warn', provider: 'bigquery', message: `could not read the size of ${name}`, error: String(e) }));
+      }
+    }));
+    cached = { at: Date.now(), bytes };
+    return bytes;
+  };
+}
+
+// Unknown sizes rank by precision: coarser rollups are smaller.
+const size = (rollup: Rollup, bytes: Map<string, number>) => bytes.get(rollup.table) ?? Number.MAX_SAFE_INTEGER / 64 * rollup.geohash;
 
 function getResults(transport: Transport, page: Page, limit: number, token: string | undefined, signal: AbortSignal) {
   const params = new URLSearchParams({
@@ -185,6 +287,27 @@ async function call(transport: Transport, request: TransportRequest): Promise<Qu
   }
 }
 
+function toGroup(row: { f: Cell[] }, fields: Field[], grouped: boolean): Feature {
+  const properties: Record<string, unknown> = {};
+  let cell: string | undefined;
+  fields.forEach((field, i) => {
+    const value = row.f[i]?.v;
+    if (field.name === CELL_ALIAS) {
+      cell = typeof value === 'string' ? value : undefined;
+      properties[CELL_KEY] = cell ?? null;
+    } else {
+      properties[field.name] = convert(value, field);
+    }
+  });
+  return {
+    type: 'Feature',
+    // A cell is unique only when nothing else is grouped with it.
+    ...(cell !== undefined && !grouped && { id: cell }),
+    properties,
+    geometry: cell ? geohashPolygon(cell) : null,
+  };
+}
+
 function toFeature(row: { f: Cell[] }, fields: Field[]): Feature {
   const properties: Record<string, unknown> = {};
   let id: unknown;
@@ -203,7 +326,8 @@ function toFeature(row: { f: Cell[] }, fields: Field[]): Feature {
   };
 }
 
-function readConfig(id: string, shape: SourceShape, raw: Record<string, unknown>): SourceConfig {
+/** Reads a source's BigQuery settings from its policy entry. */
+export function readSourceConfig(id: string, shape: SourceShape, raw: Record<string, unknown>): SourceConfig {
   const path = `sources.${id}`;
   const str = (key: string, check: (s: string) => boolean, what: string): string => {
     const v = raw[key];
@@ -231,13 +355,88 @@ function readConfig(id: string, shape: SourceShape, raw: Record<string, unknown>
   };
   const billingProject = optional('billingProject');
   const location = optional('location');
+
+  const maxGroups = raw.maxGroups ?? 5000;
+  if (!Number.isSafeInteger(maxGroups) || (maxGroups as number) < 1) throw new PolicyError(`${path}.maxGroups must be a positive integer`);
+  const grid = (raw.grid ?? {}) as { geohash?: { minPrecision?: unknown; maxPrecision?: unknown } };
+  const precision = (v: unknown, fallback: number, key: string) => {
+    if (v === undefined) return fallback;
+    if (!Number.isInteger(v) || (v as number) < 1 || (v as number) > 12) throw new PolicyError(`${path}.grid.geohash.${key} must be an integer in [1, 12]`);
+    return v as number;
+  };
+  const geohash: [number, number] = [
+    precision(grid.geohash?.minPrecision, 1, 'minPrecision'),
+    precision(grid.geohash?.maxPrecision, 7, 'maxPrecision'),
+  ];
+  if (geohash[0] > geohash[1]) throw new PolicyError(`${path}.grid.geohash.minPrecision exceeds maxPrecision`);
+
+  const rollups = readRollups(path, raw.rollups, shape);
+
   return {
     table, id: idColumn, geometry,
     maxBytesBilled: maxBytesBilled as number,
     maxRows: maxRows as number,
     ...(billingProject && { billingProject }),
     ...(location && { location }),
+    maxGroups: maxGroups as number,
+    geohash,
+    rollups,
   };
+}
+
+function readRollups(path: string, raw: unknown, shape: SourceShape): Rollup[] {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) throw new PolicyError(`${path}.rollups must be a list`);
+  return raw.map((entry, i): Rollup => {
+    const at = `${path}.rollups[${i}]`;
+    const r = (entry ?? {}) as Record<string, unknown>;
+    if (typeof r.table !== 'string' || !isTableName(r.table)) throw new PolicyError(`${at}.table must be project.dataset.table`);
+    if (!Number.isInteger(r.geohash) || (r.geohash as number) < 1 || (r.geohash as number) > 12) {
+      throw new PolicyError(`${at}.geohash must be an integer in [1, 12]`);
+    }
+    const list = (key: string, numbersOnly = false): string[] => {
+      const v = r[key] ?? [];
+      if (!Array.isArray(v) || v.some(c => typeof c !== 'string')) throw new PolicyError(`${at}.${key} must be a list of columns`);
+      for (const c of v as string[]) {
+        if (!Object.hasOwn(shape.columns, c)) throw new PolicyError(`${at}.${key}: "${c}" is not a column of the source`);
+        if (numbersOnly && shape.columns[c] !== 'number') throw new PolicyError(`${at}.${key}: "${c}" is not a number column`);
+      }
+      return v as string[];
+    };
+    const dimensions = list('dimensions');
+    const clusterBy = list('clusterBy');
+    for (const c of clusterBy) {
+      if (!dimensions.includes(c)) throw new PolicyError(`${at}.clusterBy: "${c}" is not one of the rollup's dimensions`);
+    }
+    // BigQuery clusters on at most four columns; the cell centre takes one.
+    if (clusterBy.length > 3) throw new PolicyError(`${at}.clusterBy: at most three columns`);
+    let partitionBy: Rollup['partitionBy'];
+    if (r.partitionBy !== undefined) {
+      const pb = (r.partitionBy ?? {}) as Record<string, unknown>;
+      const column = pb.column;
+      if (typeof column !== 'string' || !dimensions.includes(column) || shape.columns[column] !== 'number') {
+        throw new PolicyError(`${at}.partitionBy.column must be one of the rollup's number dimensions`);
+      }
+      const [start, end, interval] = [pb.start, pb.end, pb.interval ?? 1];
+      if (![start, end, interval].every(Number.isSafeInteger) || (interval as number) < 1 || (end as number) <= (start as number)) {
+        throw new PolicyError(`${at}.partitionBy needs integer start < end and a positive interval`);
+      }
+      // BigQuery allows at most 10,000 partitions per table.
+      if (((end as number) - (start as number)) / (interval as number) > 10_000) {
+        throw new PolicyError(`${at}.partitionBy spans more than 10,000 partitions`);
+      }
+      partitionBy = { column, start: start as number, end: end as number, interval: interval as number };
+    }
+    return {
+      table: r.table,
+      geohash: r.geohash as number,
+      dimensions,
+      distinct: list('distinct'),
+      measures: list('measures', true),
+      clusterBy,
+      ...(partitionBy && { partitionBy }),
+    };
+  });
 }
 
 async function adcDefaults(): Promise<{ transport: Transport; projectId: () => Promise<string> }> {

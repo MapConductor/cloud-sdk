@@ -13,13 +13,32 @@ responsibility:
 
 The defaults are deliberately narrow:
 - every BigQuery source must set `maxBytesBilled`;
+- grid aggregates that would exceed `maxGroups` are refused rather than cut;
 - requests are rate-limited;
 - the service scales to at most `MAX_INSTANCES` (3).
 
-## 1. Create the demo table
+## 1. Create the demo tables
+
+The demo serves GBIF occurrence records in Japan (12 million rows). Building
+the base table reads about 294 GB once; see the comments in `setup.sql`.
+Records are licensed CC0, CC BY or CC BY-NC by their publishers, so credit
+"GBIF.org" wherever results are shown.
 
 ```sh
-bq query --use_legacy_sql=false --project_id=$GOOGLE_CLOUD_PROJECT < examples/cloudrun-for-bigquery/setup.sql
+bq mk --dataset --location=US $GOOGLE_CLOUD_PROJECT:gbif_jp
+bq query --use_legacy_sql=false --dataset_id=$GOOGLE_CLOUD_PROJECT:gbif_jp \
+  --maximum_bytes_billed=300000000000 < examples/cloudrun-for-bigquery/setup.sql
+```
+
+Then build the rollups the policy declares. Each reads the base table once
+(about 1 GB).
+
+```sh
+cd examples/cloudrun-for-bigquery
+for i in 0 1; do
+  GOOGLE_CLOUD_PROJECT=my-project node rollup-sql.ts policy.local.yaml occurrences $i |
+    bq query --use_legacy_sql=false --project_id=my-project
+done
 ```
 
 ## 2. Run locally
@@ -30,7 +49,10 @@ uses `policy.local.yaml`, which accepts requests without App Check.
 ```sh
 cd examples/cloudrun-for-bigquery
 GOOGLE_CLOUD_PROJECT=my-project npm run local
-curl -s localhost:8080/v1/query -d '{"source":"tokyo_pois","bbox":[139.76,35.67,139.78,35.69],"where":["==",["get","amenity"],"cafe"],"limit":5}'
+# Bird records per ~127 x 156 km cell across Japan since 2010 (answered from rollup_g4)
+curl -s localhost:8080/v1/query -d '{"source":"occurrences","bbox":[122,24,146,46],
+  "where":["all",["==",["get","class"],"Aves"],[">=",["get","year"],2010]],
+  "aggregate":{"groupBy":[["geohash",3]],"metrics":{"n":["count"],"species":["countDistinct","species"]}}}'
 ```
 
 ## 3. Deploy

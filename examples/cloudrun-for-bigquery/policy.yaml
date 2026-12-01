@@ -17,20 +17,43 @@ limits:
   requestsPerMinute: 60
 
 sources:
-  # Points of interest around Tokyo, extracted from OpenStreetMap by setup.sql.
-  tokyo_pois:
+  # GBIF occurrences in Japan, built by setup.sql. Records are licensed
+  # CC0, CC BY or CC BY-NC by their publishers; credit "GBIF.org" on the map.
+  occurrences:
     provider: bigquery
-    table: "${GOOGLE_CLOUD_PROJECT}.mapconductor_demo.tokyo_pois"
+    table: "${GOOGLE_CLOUD_PROJECT}.gbif_jp.occurrences"
     location: US
-    id: osm_id
+    id: id
     geometry: geometry
     columns:
-      name: string
-      amenity: string
-      cuisine: string
-      opening_hours: string
+      class: string
+      order: string
+      species: string
+      year: number
+      month: number
     maxLimit: 500
     defaultLimit: 200
     maxRows: 5000
-    # 100 MB: the table is small and clustered on geometry.
-    maxBytesBilled: 100000000
+    # 1 GB: the whole raw table is 1.6 GB; rollups answer most aggregates.
+    maxBytesBilled: 1000000000
+    maxGroups: 5000
+    grid:
+      geohash: { minPrecision: 2, maxPrecision: 7 }
+    # Build each with: node rollup-sql.ts <policy> occurrences <index> | bq query --use_legacy_sql=false
+    rollups:
+      # Country and regional views: cells of about 32 x 20 km.
+      - table: "${GOOGLE_CLOUD_PROJECT}.gbif_jp.rollup_g4"
+        geohash: 4
+        dimensions: [class, year, month]
+        distinct: [species]
+        # Most views filter on one year (or a run of them) and one class: a
+        # partition per year, clustered by class before the cell.
+        partitionBy: { column: year, start: 1900, end: 2031 }
+        clusterBy: [class, year]
+      # Prefecture and city views: cells of about 1.0 x 0.6 km.
+      - table: "${GOOGLE_CLOUD_PROJECT}.gbif_jp.rollup_g6"
+        geohash: 6
+        dimensions: [class, order, year, month]
+        distinct: [species]
+        partitionBy: { column: year, start: 1900, end: 2031 }
+        clusterBy: [class, year]

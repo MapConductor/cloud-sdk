@@ -16,7 +16,7 @@ set -euo pipefail
 REGION="${REGION:-asia-northeast1}"
 SERVICE="${SERVICE:-mapconductor-query}"
 MAX_INSTANCES="${MAX_INSTANCES:-3}"
-DATASET="${DATASET:-mapconductor_demo}"
+DATASET="${DATASET:-gbif_jp}"
 
 project=(--project "$GOOGLE_CLOUD_PROJECT")
 sa="${SERVICE}@${GOOGLE_CLOUD_PROJECT}.iam.gserviceaccount.com"
