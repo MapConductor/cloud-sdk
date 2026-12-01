@@ -5,18 +5,19 @@
 #   GOOGLE_CLOUD_PROJECT=my-project \
 #   FIREBASE_PROJECT_NUMBER=123456789 \
 #   FIREBASE_WEB_APP_ID=1:123456789:web:abc \
-#   ALLOWED_ORIGIN=https://example.com \
+#   ALLOWED_ORIGINS="https://example.com, http://localhost:4003" \
 #   examples/cloudrun-for-bigquery/deploy.sh
 set -euo pipefail
 
 : "${GOOGLE_CLOUD_PROJECT:?set GOOGLE_CLOUD_PROJECT}"
 : "${FIREBASE_PROJECT_NUMBER:?set FIREBASE_PROJECT_NUMBER}"
 : "${FIREBASE_WEB_APP_ID:?set FIREBASE_WEB_APP_ID}"
-: "${ALLOWED_ORIGIN:?set ALLOWED_ORIGIN}"
+: "${ALLOWED_ORIGINS:?set ALLOWED_ORIGINS}"
 REGION="${REGION:-asia-northeast1}"
 SERVICE="${SERVICE:-mapconductor-query}"
 MAX_INSTANCES="${MAX_INSTANCES:-3}"
 DATASET="${DATASET:-gbif_jp}"
+DATASET_LOCATION="${DATASET_LOCATION:-US}"
 
 project=(--project "$GOOGLE_CLOUD_PROJECT")
 sa="${SERVICE}@${GOOGLE_CLOUD_PROJECT}.iam.gserviceaccount.com"
@@ -30,8 +31,10 @@ gcloud iam service-accounts describe "$sa" "${project[@]}" >/dev/null 2>&1 ||
   gcloud iam service-accounts create "$SERVICE" --display-name "MapConductor query proxy" "${project[@]}"
 gcloud projects add-iam-policy-binding "$GOOGLE_CLOUD_PROJECT" \
   --member "serviceAccount:$sa" --role roles/bigquery.jobUser --condition None >/dev/null
-bq add-iam-policy-binding --member "serviceAccount:$sa" --role roles/bigquery.dataViewer \
-  "${GOOGLE_CLOUD_PROJECT}:${DATASET}" >/dev/null
+# A dataset-level grant through SQL: `bq add-iam-policy-binding` on datasets
+# needs allowlisting. A GRANT statement bills nothing.
+bq query --project_id "$GOOGLE_CLOUD_PROJECT" --location "$DATASET_LOCATION" --use_legacy_sql=false \
+  "GRANT \`roles/bigquery.dataViewer\` ON SCHEMA \`${GOOGLE_CLOUD_PROJECT}.${DATASET}\` TO \"serviceAccount:${sa}\"" >/dev/null
 
 # The key that signs paging cursors, shared by every instance.
 if ! gcloud secrets describe mc-cursor-secret "${project[@]}" >/dev/null 2>&1; then
@@ -50,5 +53,6 @@ gcloud run deploy "$SERVICE" --image "$image" --region "$REGION" "${project[@]}"
   --service-account "$sa" \
   --allow-unauthenticated \
   --max-instances "$MAX_INSTANCES" \
-  --set-env-vars "GOOGLE_CLOUD_PROJECT=${GOOGLE_CLOUD_PROJECT},FIREBASE_PROJECT_NUMBER=${FIREBASE_PROJECT_NUMBER},FIREBASE_WEB_APP_ID=${FIREBASE_WEB_APP_ID},ALLOWED_ORIGIN=${ALLOWED_ORIGIN}" \
+  `# "^@^" makes @ the separator, since ALLOWED_ORIGINS holds commas.` \
+  --set-env-vars "^@^GOOGLE_CLOUD_PROJECT=${GOOGLE_CLOUD_PROJECT}@FIREBASE_PROJECT_NUMBER=${FIREBASE_PROJECT_NUMBER}@FIREBASE_WEB_APP_ID=${FIREBASE_WEB_APP_ID}@ALLOWED_ORIGINS=${ALLOWED_ORIGINS}" \
   --set-secrets "MC_CURSOR_SECRET=mc-cursor-secret:latest"

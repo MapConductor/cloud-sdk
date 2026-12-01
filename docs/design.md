@@ -268,7 +268,7 @@ Both are reserved in v1 (`near: { lon, lat, radiusMeters }` and
 ## Decisions
 
 - License: Apache-2.0.
-- `GET /v1/sources` requires attestation, like every route except `/healthz`.
+- `GET /v1/sources` requires attestation, like every route except `GET /health`.
 - Demo data: a small table that the example builds itself (`setup.sql`).
 
 ## Open questions

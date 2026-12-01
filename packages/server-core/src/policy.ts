@@ -58,13 +58,19 @@ function strings(v: unknown, path: string): string[] {
 /**
  * Parses a YAML policy. `${NAME}` is replaced with `env.NAME` before parsing,
  * so one file can serve several deployments; a missing variable is an error.
+ * Comment lines are left alone, so they can mention `${NAME}` themselves.
  */
 export function parsePolicy(text: string, env: Record<string, string | undefined> = {}): Policy {
-  const expanded = text.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_, name: string) => {
-    const value = env[name];
-    if (value === undefined || value === '') throw new PolicyError(`environment variable ${name} is not set`);
-    return value;
-  });
+  const expanded = text
+    .split('\n')
+    .map(line => line.trimStart().startsWith('#')
+      ? line
+      : line.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_, name: string) => {
+        const value = env[name];
+        if (value === undefined || value === '') throw new PolicyError(`environment variable ${name} is not set`);
+        return value;
+      }))
+    .join('\n');
   return readPolicy(parseYaml(expanded));
 }
 

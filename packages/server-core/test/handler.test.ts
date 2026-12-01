@@ -89,6 +89,12 @@ test('lists sources without exposing provider configuration', async () => {
   });
 });
 
+test('answers health checks without attestation', async () => {
+  const policy = readPolicy({ attestation: { appCheck: { projectNumber: '42', appIds: ['1:42:web:a'] } }, sources: {} });
+  const handle = createHandler({ policy, providers: {}, log: quiet });
+  assert.equal((await handle(new Request('http://proxy/health'))).status, 200);
+});
+
 test('maps protocol errors to statuses', async () => {
   const handle = createHandler({ policy: parsePolicy(POLICY), providers: { fake: fakeProvider() }, log: quiet });
   assert.equal((await handle(post({ source: 'nope' }))).status, 404);
@@ -187,4 +193,5 @@ test('expands environment variables in the policy', () => {
   const text = 'attestation: { allowUnattested: true }\nsources:\n  s: { provider: x, table: "${PROJECT}.d.t" }\n';
   assert.equal(parsePolicy(text, { PROJECT: 'demo' }).sources.s?.config.table, 'demo.d.t');
   assert.throws(() => parsePolicy(text, {}), PolicyError);
+  assert.equal(parsePolicy(`# \${NOT_SET} in a comment\n${text}`, { PROJECT: 'demo' }).sources.s?.config.table, 'demo.d.t');
 });
