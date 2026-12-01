@@ -140,7 +140,8 @@ export function createHandler(options: HandlerOptions): Handler {
         status = Object.keys(headers).length > 0 ? 204 : 403;
         return new Response(null, { status, headers });
       }
-      if (path === '/healthz' && request.method === 'GET') {
+      // Not /healthz: Cloud Run's front end reserves paths ending in "z".
+      if (path === '/health' && request.method === 'GET') {
         status = 200;
         return json(request, 200, { ok: true });
       }

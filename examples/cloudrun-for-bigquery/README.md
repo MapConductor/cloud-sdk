@@ -61,7 +61,7 @@ curl -s localhost:8080/v1/query -d '{"source":"occurrences","bbox":[122,24,146,4
 GOOGLE_CLOUD_PROJECT=my-project \
 FIREBASE_PROJECT_NUMBER=123456789 \
 FIREBASE_WEB_APP_ID=1:123456789:web:abc \
-ALLOWED_ORIGIN=https://example.com \
+ALLOWED_ORIGINS="https://example.com, http://localhost:4003" \
 examples/cloudrun-for-bigquery/deploy.sh
 ```
 

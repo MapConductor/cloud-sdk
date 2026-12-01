@@ -9,8 +9,9 @@ attestation:
   allowUnattested: false
 
 cors:
-  origins:
-    - "${ALLOWED_ORIGIN}"
+  # A comma-separated list, e.g.
+  # ALLOWED_ORIGINS="https://example.com, http://localhost:4003"
+  origins: [${ALLOWED_ORIGINS}]
 
 limits:
   # Per app and caller address, per instance; deploy.sh caps the instances.
