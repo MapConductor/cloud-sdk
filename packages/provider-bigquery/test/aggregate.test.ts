@@ -43,7 +43,7 @@ test('compiles a grid aggregate against a rollup', () => {
   assert.equal(plan.sql, [
     'SELECT SUBSTR(cell, 1, 4) AS __mc_cell, SUM(__count) AS `n`, HLL_COUNT.MERGE(`__hll_species`) AS `species`',
     'FROM `p.gbif.g6`',
-    'WHERE (ST_INTERSECTSBOX(center, @p0, @p1, @p2, @p3)) AND (COALESCE(`class` = @p4, FALSE) AND COALESCE(`year` >= @p5, FALSE))',
+    'WHERE (ST_INTERSECTSBOX(center, @p0, @p1, @p2, @p3)) AND ((`class` = @p4) AND (`year` >= @p5))',
     'GROUP BY __mc_cell',
     'ORDER BY `n` DESC',
     'LIMIT 5001',
@@ -105,7 +105,29 @@ test('generates the rollup statement', () => {
   ].join('\n'));
 });
 
+test('clusters a rollup on the declared dimensions before the centre', () => {
+  const clustered = readSourceConfig('occ', baseShape, {
+    ...entry, rollups: [{ table: 'p.gbif.g4', geohash: 4, dimensions: ['class', 'year'], clusterBy: ['class', 'year'] }],
+  }).rollups[0] as Rollup;
+  assert.match(rollupSql(config, clustered), /^CREATE OR REPLACE TABLE `p\.gbif\.g4`\nCLUSTER BY `class`, `year`, center\n/);
+});
+
+test('partitions a rollup on an integer dimension', () => {
+  const partitioned = readSourceConfig('occ', baseShape, {
+    ...entry, rollups: [{ table: 'p.gbif.g4', geohash: 4, dimensions: ['class', 'year'], partitionBy: { column: 'year', start: 1900, end: 2031 } }],
+  }).rollups[0] as Rollup;
+  assert.match(rollupSql(config, partitioned), /\nPARTITION BY RANGE_BUCKET\(`year`, GENERATE_ARRAY\(1900, 2031, 1\)\)\nCLUSTER BY center\n/);
+  const bad = (partitionBy: unknown) => () => readSourceConfig('occ', baseShape, {
+    ...entry, rollups: [{ table: 'p.d.t', geohash: 4, dimensions: ['class', 'year'], partitionBy }],
+  });
+  assert.throws(bad({ column: 'class', start: 0, end: 10 }), PolicyError);
+  assert.throws(bad({ column: 'month', start: 0, end: 10 }), PolicyError);
+  assert.throws(bad({ column: 'year', start: 10, end: 0 }), PolicyError);
+  assert.throws(bad({ column: 'year', start: 0, end: 20_000 }), PolicyError);
+});
+
 test('rejects bad rollup declarations', () => {
+  assert.throws(() => readSourceConfig('occ', baseShape, { ...entry, rollups: [{ table: 'p.d.t', geohash: 4, dimensions: ['class'], clusterBy: ['year'] }] }), PolicyError);
   assert.throws(() => readSourceConfig('occ', baseShape, { ...entry, rollups: [{ table: 'p.d.t', geohash: 4, dimensions: ['secret'] }] }), PolicyError);
   assert.throws(() => readSourceConfig('occ', baseShape, { ...entry, rollups: [{ table: 'p.d.t', geohash: 4, measures: ['class'] }] }), PolicyError);
   assert.throws(() => readSourceConfig('occ', baseShape, { ...entry, rollups: [{ table: 'bad', geohash: 4 }] }), PolicyError);

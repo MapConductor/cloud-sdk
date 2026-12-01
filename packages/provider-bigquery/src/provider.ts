@@ -403,12 +403,38 @@ function readRollups(path: string, raw: unknown, shape: SourceShape): Rollup[] {
       }
       return v as string[];
     };
+    const dimensions = list('dimensions');
+    const clusterBy = list('clusterBy');
+    for (const c of clusterBy) {
+      if (!dimensions.includes(c)) throw new PolicyError(`${at}.clusterBy: "${c}" is not one of the rollup's dimensions`);
+    }
+    // BigQuery clusters on at most four columns; the cell centre takes one.
+    if (clusterBy.length > 3) throw new PolicyError(`${at}.clusterBy: at most three columns`);
+    let partitionBy: Rollup['partitionBy'];
+    if (r.partitionBy !== undefined) {
+      const pb = (r.partitionBy ?? {}) as Record<string, unknown>;
+      const column = pb.column;
+      if (typeof column !== 'string' || !dimensions.includes(column) || shape.columns[column] !== 'number') {
+        throw new PolicyError(`${at}.partitionBy.column must be one of the rollup's number dimensions`);
+      }
+      const [start, end, interval] = [pb.start, pb.end, pb.interval ?? 1];
+      if (![start, end, interval].every(Number.isSafeInteger) || (interval as number) < 1 || (end as number) <= (start as number)) {
+        throw new PolicyError(`${at}.partitionBy needs integer start < end and a positive interval`);
+      }
+      // BigQuery allows at most 10,000 partitions per table.
+      if (((end as number) - (start as number)) / (interval as number) > 10_000) {
+        throw new PolicyError(`${at}.partitionBy spans more than 10,000 partitions`);
+      }
+      partitionBy = { column, start: start as number, end: end as number, interval: interval as number };
+    }
     return {
       table: r.table,
       geohash: r.geohash as number,
-      dimensions: list('dimensions'),
+      dimensions,
       distinct: list('distinct'),
       measures: list('measures', true),
+      clusterBy,
+      ...(partitionBy && { partitionBy }),
     };
   });
 }
