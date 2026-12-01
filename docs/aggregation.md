@@ -1,6 +1,6 @@
 # Aggregation — design (draft)
 
-Status: draft for review. It extends protocol v1 with an optional
+Status: implemented (protocol, BigQuery provider). It extends protocol v1 with an optional
 `aggregate` field on `POST /v1/query`.
 
 ## Why
@@ -99,7 +99,7 @@ Without a grid key:
 | Limit | Rule |
 |---|---|
 | Groups | A source sets `maxGroups` (default 5000). `limit` is capped by it. |
-| Grid size | Before querying, the proxy estimates the number of cells: bbox area ÷ cell area, at the bbox's latitude. If the estimate exceeds `maxGroups`, the request fails with `400 too_many_groups`. A grid result is not silently cut off. |
+| Grid size | Before querying, the proxy counts the cells the bbox touches at the requested precision. If that exceeds the source's `maxGroups`, the request fails with `400 too_many_groups`; a grid result is never cut off by the source's own cap. A smaller `limit` from the client is allowed (for example, the top cells by count) and sets `truncated` as usual. |
 | Precision | A source sets `grid.geohash.minPrecision` and `maxPrecision`. |
 | Group columns | Must be in the source's column list, like filter columns. |
 

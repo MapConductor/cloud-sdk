@@ -5,6 +5,8 @@ export const ERROR_STATUS = {
   invalid_filter: 400,
   unknown_column: 400,
   unknown_source: 404,
+  too_many_groups: 400,
+  not_aggregatable: 400,
   unauthenticated: 401,
   forbidden: 403,
   query_too_expensive: 413,

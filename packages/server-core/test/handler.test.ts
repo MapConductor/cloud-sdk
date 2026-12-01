@@ -34,7 +34,7 @@ function fakeProvider(seen: { query?: ValidatedQuery; page?: unknown }[] = []): 
     createSource(_id, shape) {
       return {
         shape,
-        capabilities: { bbox: true, near: false, where: 'server', maxLimit: shape.maxLimit },
+        capabilities: { bbox: true, near: false, where: 'server', maxLimit: shape.maxLimit, aggregate: false },
         async query(query, page): Promise<SourceResult> {
           seen.push({ query, page });
           const offset = (page as { offset?: number } | undefined)?.offset ?? 0;
@@ -84,7 +84,7 @@ test('lists sources without exposing provider configuration', async () => {
     sources: [{
       id: 'buildings',
       columns: [{ name: 'height', type: 'number' }, { name: 'name', type: 'string' }],
-      capabilities: { bbox: true, near: false, where: 'server', maxLimit: 2 },
+      capabilities: { bbox: true, near: false, where: 'server', maxLimit: 2, aggregate: false },
     }],
   });
 });
@@ -105,7 +105,7 @@ test('hides unexpected errors from the client', async () => {
     createSource(_id, shape) {
       return {
         shape,
-        capabilities: { bbox: true, near: false, where: 'server', maxLimit: 2 },
+        capabilities: { bbox: true, near: false, where: 'server', maxLimit: 2, aggregate: false },
         query: async () => { throw new Error('credentials for my-project'); },
       };
     },
