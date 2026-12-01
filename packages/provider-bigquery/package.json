@@ -1,0 +1,23 @@
+{
+  "name": "@mapconductor/cloud-provider-bigquery",
+  "version": "0.1.0",
+  "description": "BigQuery source for MapConductor cloud proxies.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "dependencies": {
+    "@mapconductor/cloud-protocol": "0.1.0",
+    "@mapconductor/cloud-server-core": "0.1.0",
+    "google-auth-library": "^11.3.4"
+  }
+}
