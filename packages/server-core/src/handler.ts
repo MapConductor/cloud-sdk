@@ -125,6 +125,7 @@ export function createHandler(options: HandlerOptions): Handler {
       ...(result.filteredAfterLimit && { filteredAfterLimit: true }),
       ...(result.next !== undefined && { cursor: cursors.seal(result.next, validated, appId) }),
       ...(result.stats && { stats: result.stats }),
+      ...(result.aggregate && { aggregate: result.aggregate }),
     };
   };
 

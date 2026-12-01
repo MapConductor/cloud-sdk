@@ -1,21 +1,30 @@
--- Builds the example's table: amenities around Tokyo from the OpenStreetMap
--- public dataset, clustered on geometry so bbox queries read little data.
--- Run once with:
---   bq query --use_legacy_sql=false --project_id=$GOOGLE_CLOUD_PROJECT < setup.sql
--- The source table is clustered too; the scan is a fraction of its ~27 GB.
-
-CREATE SCHEMA IF NOT EXISTS mapconductor_demo OPTIONS (location = 'US');
-
-CREATE OR REPLACE TABLE mapconductor_demo.tokyo_pois
-CLUSTER BY geometry
+-- Builds the example's table: GBIF occurrences in Japan, with a GEOGRAPHY
+-- point, partitioned by year and clustered for "class + bbox" queries.
+--
+-- The source table (bigquery-public-data.gbif.occurrences, 2.1 TB) is not
+-- clustered, so this reads the selected columns in full once: about 294 GB,
+-- roughly 30% of BigQuery's monthly free tier. Including gbifid would add
+-- about 47 GB, so rows get a generated id instead.
+--
+-- Create the dataset first, in the source's location:
+--   bq mk --dataset --location=US $GOOGLE_CLOUD_PROJECT:gbif_jp
+-- then run:
+--   bq query --use_legacy_sql=false --dataset_id=$GOOGLE_CLOUD_PROJECT:gbif_jp \
+--     --maximum_bytes_billed=300000000000 < setup.sql
+-- If the project has a daily query quota below 300 GB, raise it for this run.
+CREATE OR REPLACE TABLE gbif_jp.occurrences
+PARTITION BY RANGE_BUCKET(year, GENERATE_ARRAY(1900, 2031, 1))
+CLUSTER BY class, geometry
 AS
 SELECT
-  osm_id,
-  geometry,
-  (SELECT value FROM UNNEST(all_tags) WHERE key = 'name') AS name,
-  (SELECT value FROM UNNEST(all_tags) WHERE key = 'amenity') AS amenity,
-  (SELECT value FROM UNNEST(all_tags) WHERE key = 'cuisine') AS cuisine,
-  (SELECT value FROM UNNEST(all_tags) WHERE key = 'opening_hours') AS opening_hours
-FROM `bigquery-public-data.geo_openstreetmap.planet_features_points`
-WHERE ST_INTERSECTSBOX(geometry, 139.5, 35.5, 140.0, 35.85)
-  AND EXISTS (SELECT 1 FROM UNNEST(all_tags) WHERE key = 'amenity');
+  GENERATE_UUID() AS id,
+  ST_GEOGPOINT(decimallongitude, decimallatitude) AS geometry,
+  class,
+  `order`,
+  species,
+  year,
+  month
+FROM `bigquery-public-data.gbif.occurrences`
+WHERE countrycode = 'JP'
+  AND decimallatitude BETWEEN -90 AND 90
+  AND decimallongitude BETWEEN -180 AND 180;

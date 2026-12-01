@@ -1,3 +1,4 @@
+import type { MetricOp } from './aggregate.ts';
 import type { FilterExpression } from './filter.ts';
 
 export type ColumnType = 'string' | 'number' | 'boolean';
@@ -19,6 +20,13 @@ export interface QueryRequest {
   select?: string[];
   limit?: number;
   cursor?: string | null;
+  /** Groups and metrics instead of features. Not combinable with select or cursor. */
+  aggregate?: {
+    groupBy?: (['geohash', number] | ['get', string])[];
+    metrics: Record<string, [MetricOp] | [MetricOp, string]>;
+    orderBy?: [string, 'asc' | 'desc'][];
+    limit?: number;
+  };
 }
 
 export interface Capabilities {
@@ -27,6 +35,14 @@ export interface Capabilities {
   /** "server": the source filters; "client": filtered after the source's limit; false: no filter. */
   where: 'server' | 'client' | false;
   maxLimit: number;
+  aggregate:
+    | false
+    | {
+        /** Grid types with their [min, max] precision. */
+        grids: { geohash?: [number, number] };
+        metrics: MetricOp[];
+        maxGroups: number;
+      };
 }
 
 export interface SourceDescriptor {
@@ -63,4 +79,11 @@ export interface QueryResponse {
   filteredAfterLimit?: boolean;
   cursor?: string;
   stats?: { bytesProcessed?: number; bytesBilled?: number };
+  /** Present on aggregate responses. */
+  aggregate?: {
+    /** Metrics that are estimates. */
+    approximate: string[];
+    /** "cells": the bbox selected whole cells. "exact": each point was tested. */
+    spatial: 'cells' | 'exact';
+  };
 }

@@ -1,4 +1,6 @@
+import { parseAggregate, type AggregateShape, type ValidatedAggregate } from './aggregate.ts';
 import { ProtocolError } from './errors.ts';
+import { countCells } from './geohash.ts';
 import { DEFAULT_FILTER_LIMITS, parseFilter, type Condition, type FilterLimits } from './filter.ts';
 import type { BBox, ColumnType } from './types.ts';
 
@@ -10,12 +12,14 @@ export interface ValidatedQuery {
   select: string[];
   limit: number;
   cursor?: string;
+  aggregate?: ValidatedAggregate;
 }
 
 export interface SourceShape {
   columns: Readonly<Record<string, ColumnType>>;
   maxLimit: number;
   defaultLimit?: number;
+  aggregate?: AggregateShape;
 }
 
 const bad = (message: string): never => {
@@ -38,7 +42,7 @@ export function validateQuery(
   const source = readSourceId(body);
   const raw = body as Record<string, unknown>;
 
-  const known = new Set(['source', 'where', 'bbox', 'select', 'limit', 'cursor']);
+  const known = new Set(['source', 'where', 'bbox', 'select', 'limit', 'cursor', 'aggregate']);
   for (const key of Object.keys(raw)) {
     if (!known.has(key)) bad(`unknown field "${key}"`);
   }
@@ -74,7 +78,29 @@ export function validateQuery(
     cursor = raw.cursor as string;
   }
 
-  return { source, ...(where && { where }), bboxes, select, limit, ...(cursor && { cursor }) };
+  let aggregate: ValidatedAggregate | undefined;
+  if (raw.aggregate !== undefined && raw.aggregate !== null) {
+    for (const key of ['select', 'cursor', 'limit']) {
+      if (raw[key] !== undefined && raw[key] !== null) bad(`"${key}" cannot be combined with "aggregate"`);
+    }
+    aggregate = parseAggregate(raw.aggregate, shape.columns, shape.aggregate);
+    if (aggregate.grid) {
+      // A grid the source could never return whole is refused rather than cut
+      // short. A smaller `limit` is the caller's choice (e.g. top cells by count).
+      const cells = countCells(bboxes.length > 0 ? bboxes : [[-180, -90, 180, 90]], aggregate.grid.precision);
+      const maxGroups = shape.aggregate?.maxGroups ?? 0;
+      if (cells > maxGroups) {
+        throw new ProtocolError(
+          'too_many_groups',
+          `the bbox spans ${cells} geohash cells at precision ${aggregate.grid.precision}; this source returns at most ${maxGroups}`,
+        );
+      }
+    }
+    select = [];
+    limit = aggregate.limit;
+  }
+
+  return { source, ...(where && { where }), bboxes, select, limit, ...(cursor && { cursor }), ...(aggregate && { aggregate }) };
 }
 
 function readBBox(value: unknown): BBox {
