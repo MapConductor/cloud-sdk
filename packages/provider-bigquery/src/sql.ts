@@ -21,6 +21,10 @@ export interface Rollup {
   distinct: string[];
   /** Number columns with sum, min, max and non-null count, for sum/min/max/avg. */
   measures: string[];
+  /** Dimensions to cluster on before the cell centre, most selective filter first. */
+  clusterBy: string[];
+  /** An integer dimension to range-partition on, so filters on it read only their partitions. */
+  partitionBy?: { column: string; start: number; end: number; interval: number };
 }
 
 export interface QueryParameter {
@@ -67,23 +71,27 @@ function parameters() {
   };
 
   // NULLs follow MapLibre: a comparison with a missing value is false,
-  // except != which is true. COALESCE keeps NOT from turning NULL into NULL.
-  const condition = (c: Condition): string => {
+  // except != which is true. Outside any NOT, a NULL comparison already drops
+  // the row like FALSE does, so plain predicates are emitted there; BigQuery
+  // only prunes partitions and clusters on those. Under NOT, COALESCE keeps
+  // NOT NULL from staying NULL.
+  const condition = (c: Condition, negated = false): string => {
+    const guard = (predicate: string) => (negated ? `COALESCE(${predicate}, FALSE)` : `(${predicate})`);
     switch (c.op) {
       case 'and':
-        return `(${c.args.map(condition).join(' AND ')})`;
+        return `(${c.args.map(a => condition(a, negated)).join(' AND ')})`;
       case 'or':
-        return `(${c.args.map(condition).join(' OR ')})`;
+        return `(${c.args.map(a => condition(a, negated)).join(' OR ')})`;
       case 'not':
-        return `(NOT ${condition(c.arg)})`;
+        return `(NOT ${condition(c.arg, !negated)})`;
       case 'in':
-        return `COALESCE(${ident(c.column)} IN UNNEST(${arrayParam(c.values)}), FALSE)`;
+        return guard(`${ident(c.column)} IN UNNEST(${arrayParam(c.values)})`);
       case 'cmp': {
         const column = ident(c.column);
         if (c.value === null) return c.cmp === '==' ? `(${column} IS NULL)` : `(${column} IS NOT NULL)`;
         if (c.cmp === '!=') return `(${column} IS DISTINCT FROM ${param(c.value)})`;
         const op = c.cmp === '==' ? '=' : c.cmp;
-        return `COALESCE(${column} ${op} ${param(c.value)}, FALSE)`;
+        return guard(`${column} ${op} ${param(c.value)}`);
       }
     }
   };
@@ -248,7 +256,10 @@ export function rollupSql(config: TableConfig, rollup: Rollup): string {
   // GEOGRAPHY cannot be grouped, so the cell centre is added after grouping.
   return [
     `CREATE OR REPLACE TABLE ${table(rollup.table)}`,
-    'CLUSTER BY center',
+    ...(rollup.partitionBy
+      ? [`PARTITION BY RANGE_BUCKET(${ident(rollup.partitionBy.column)}, GENERATE_ARRAY(${rollup.partitionBy.start}, ${rollup.partitionBy.end}, ${rollup.partitionBy.interval}))`]
+      : []),
+    `CLUSTER BY ${[...rollup.clusterBy.map(ident), 'center'].join(', ')}`,
     'AS',
     'SELECT cell, ST_GEOGPOINTFROMGEOHASH(cell) AS center, * EXCEPT (cell)',
     'FROM (',

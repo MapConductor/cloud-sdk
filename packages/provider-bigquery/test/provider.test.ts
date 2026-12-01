@@ -19,8 +19,8 @@ test('compiles filters, boxes and columns to parameterised SQL', () => {
     'SELECT `building_id` AS __mc_id, ST_ASGEOJSON(`geom`) AS __mc_geometry, `name`',
     'FROM `p.d.buildings`',
     'WHERE (ST_INTERSECTSBOX(`geom`, @p0, @p1, @p2, @p3) OR ST_INTERSECTSBOX(`geom`, @p4, @p5, @p6, @p7))'
-      + ' AND (COALESCE(`height` >= @p8, FALSE) AND (`name` IS DISTINCT FROM @p9)'
-      + ' AND COALESCE(`height` IN UNNEST(@p10), FALSE) AND (`listed` IS NULL))',
+      + ' AND ((`height` >= @p8) AND (`name` IS DISTINCT FROM @p9)'
+      + ' AND (`height` IN UNNEST(@p10)) AND (`listed` IS NULL))',
     'LIMIT 4',
   ].join('\n'));
   assert.deepEqual(params.slice(0, 4).map(p => p.parameterValue.value), ['170', '35', '180', '36']);
@@ -31,6 +31,15 @@ test('compiles filters, boxes and columns to parameterised SQL', () => {
     parameterType: { type: 'ARRAY', arrayType: { type: 'INT64' } },
     parameterValue: { arrayValues: [{ value: '1' }, { value: '2' }] },
   });
+});
+
+test('guards comparisons with COALESCE only under NOT', () => {
+  // Outside NOT, plain predicates let BigQuery prune partitions and clusters.
+  const q = validateQuery({
+    source: 's',
+    where: ['all', ['==', ['get', 'name'], 'a'], ['!', ['any', ['>', ['get', 'height'], 1], ['!', ['in', ['get', 'name'], ['literal', ['b']]]]]]],
+  }, shape);
+  assert.match(compile(q, config).sql, /WHERE \(\(`name` = @p0\) AND \(NOT \(COALESCE\(`height` > @p1, FALSE\) OR \(NOT \(`name` IN UNNEST\(@p2\)\)\)\)\)\)/);
 });
 
 test('values never reach the SQL text', () => {

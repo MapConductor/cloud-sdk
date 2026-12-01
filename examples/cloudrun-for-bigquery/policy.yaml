@@ -46,8 +46,14 @@ sources:
         geohash: 4
         dimensions: [class, year, month]
         distinct: [species]
+        # Most views filter on one year (or a run of them) and one class: a
+        # partition per year, clustered by class before the cell.
+        partitionBy: { column: year, start: 1900, end: 2031 }
+        clusterBy: [class, year]
       # Prefecture and city views: cells of about 1.0 x 0.6 km.
       - table: "${GOOGLE_CLOUD_PROJECT}.gbif_jp.rollup_g6"
         geohash: 6
         dimensions: [class, order, year, month]
         distinct: [species]
+        partitionBy: { column: year, start: 1900, end: 2031 }
+        clusterBy: [class, year]
