@@ -4,14 +4,14 @@
 #
 #   GOOGLE_CLOUD_PROJECT=my-project \
 #   FIREBASE_PROJECT_NUMBER=123456789 \
-#   FIREBASE_WEB_APP_ID=1:123456789:web:abc \
+#   FIREBASE_APP_IDS="1:123456789:web:abc, 1:123456789:ios:def" \
 #   ALLOWED_ORIGINS="https://example.com, http://localhost:4003" \
 #   examples/cloudrun-for-bigquery/deploy.sh
 set -euo pipefail
 
 : "${GOOGLE_CLOUD_PROJECT:?set GOOGLE_CLOUD_PROJECT}"
 : "${FIREBASE_PROJECT_NUMBER:?set FIREBASE_PROJECT_NUMBER}"
-: "${FIREBASE_WEB_APP_ID:?set FIREBASE_WEB_APP_ID}"
+: "${FIREBASE_APP_IDS:?set FIREBASE_APP_IDS}"
 : "${ALLOWED_ORIGINS:?set ALLOWED_ORIGINS}"
 REGION="${REGION:-asia-northeast1}"
 SERVICE="${SERVICE:-mapconductor-query}"
@@ -53,6 +53,6 @@ gcloud run deploy "$SERVICE" --image "$image" --region "$REGION" "${project[@]}"
   --service-account "$sa" \
   --allow-unauthenticated \
   --max-instances "$MAX_INSTANCES" \
-  `# "^@^" makes @ the separator, since ALLOWED_ORIGINS holds commas.` \
-  --set-env-vars "^@^GOOGLE_CLOUD_PROJECT=${GOOGLE_CLOUD_PROJECT}@FIREBASE_PROJECT_NUMBER=${FIREBASE_PROJECT_NUMBER}@FIREBASE_WEB_APP_ID=${FIREBASE_WEB_APP_ID}@ALLOWED_ORIGINS=${ALLOWED_ORIGINS}" \
+  `# "^@^" makes @ the separator, since the lists hold commas.` \
+  --set-env-vars "^@^GOOGLE_CLOUD_PROJECT=${GOOGLE_CLOUD_PROJECT}@FIREBASE_PROJECT_NUMBER=${FIREBASE_PROJECT_NUMBER}@FIREBASE_APP_IDS=${FIREBASE_APP_IDS}@ALLOWED_ORIGINS=${ALLOWED_ORIGINS}" \
   --set-secrets "MC_CURSOR_SECRET=mc-cursor-secret:latest"

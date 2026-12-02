@@ -3,8 +3,9 @@
 attestation:
   appCheck:
     projectNumber: "${FIREBASE_PROJECT_NUMBER}"
-    appIds:
-      - "${FIREBASE_WEB_APP_ID}"
+    # The Firebase apps allowed to call, comma-separated: web, iOS and
+    # Android apps each have their own ID.
+    appIds: [${FIREBASE_APP_IDS}]
   # Only for running locally without App Check. Never deploy with this set.
   allowUnattested: false
 
